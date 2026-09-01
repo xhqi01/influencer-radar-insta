@@ -99,6 +99,8 @@ textarea#brief{
   display:grid;grid-template-columns:var(--lblw) 1fr;
   align-items:center;column-gap:10px;row-gap:2px;margin-bottom:9px;
 }
+/* display 指定があると hidden 属性が効かなくなるため明示的に打ち消す */
+.f[hidden]{display:none}
 .f>label{
   font-family:var(--sans);font-size:11.5px;font-weight:500;line-height:1.35;
   color:var(--ink);letter-spacing:0;text-transform:none;
@@ -159,6 +161,10 @@ textarea.mini{
   position:fixed;inset:0;z-index:300;background:var(--paper);
   display:flex;align-items:center;justify-content:center;
 }
+/* hidden 属性は display:none 相当だが、上の display:flex に負けて効かない。
+   ログイン成功後もオーバーレイが消えず画面が変わらない原因になるため、
+   明示的に打ち消す。 */
+.auth-wall[hidden]{display:none}
 .auth-card{width:320px;max-width:88vw}
 .auth-eyebrow{font-family:var(--mono);font-size:11px;letter-spacing:.1em;color:var(--accent);margin:0 0 6px}
 .auth-card h2{font-size:16px;margin:0 0 16px;font-weight:600}
@@ -1334,12 +1340,27 @@ $("authSwap").onclick = ()=>{ AUTH_MODE = AUTH_MODE === "login" ? "register" : "
 $("authGo").onclick = async ()=>{
   const d = t();
   const body = JSON.stringify({username:$("authU").value.trim(), password:$("authP").value});
+  $("authGo").disabled = true;
   try{
     await api(`/api/auth/${AUTH_MODE === "login" ? "login" : "register"}`, {method:"POST", body});
     $("authP").value = "";
-    await boot();
+    // ログイン/登録の直後、ブラウザが Cookie を保存し終える前に /api/me を
+    // 呼んでしまうと「せっかく成功したのに未ログイン扱いでログイン画面に
+    // 戻される」ことがある。一呼吸置いてから確認し、それでもダメなら
+    // もう一度だけ試す（無言でログイン画面に戻さない）。
+    await new Promise(r=> setTimeout(r, 150));
+    let ok = await bootOnce();
+    if (!ok){
+      await new Promise(r=> setTimeout(r, 400));
+      ok = await bootOnce();
+    }
+    if (!ok){
+      $("authMsg").textContent = d.authErr.generic;
+    }
   }catch(e){
     $("authMsg").textContent = d.authErr[e.message] || d.authErr.generic;
+  }finally{
+    $("authGo").disabled = false;
   }
 };
 $("authP").addEventListener("keydown", e=>{ if (e.key === "Enter") $("authGo").click(); });
@@ -1401,16 +1422,21 @@ $("grpJoinBtn").onclick = async ()=>{
 };
 
 /* ---------- 起動 ---------- */
-async function boot(){
+async function bootOnce(){
   try{
-    ME = await fetch("/api/me", {credentials:"same-origin"}).then(r=> r.ok ? r.json() : null);
+    ME = await fetch("/api/me", {credentials:"same-origin", cache:"no-store"}).then(r=> r.ok ? r.json() : null);
   }catch(_){ ME = null; }
-  if (!ME){ showAuth(true); return; }
+  if (!ME) return false;
   showAuth(false);
   renderGroupBar();
   loadLists();
-  // グループ未所属なら管理ダイアログを開いて作成/参加を促す
   if (!ME.groups.length){ renderGroupDlg(); $("groupDlg").showModal(); }
+  return true;
+}
+
+async function boot(){
+  const ok = await bootOnce();
+  if (!ok) showAuth(true);
 }
 
 /* ---------- トークン設定 ---------- */

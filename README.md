@@ -20,10 +20,14 @@ pre-groups legacy data, and users in no group see and touch nothing. Search now
 requires an active group. Multi-hashtag search (up to 5 tags) with union /
 intersect modes, wired into the AI brief parser. Profile avatars in results,
 database, and detail panel, with automatic letter fallback for expired image
-URLs. CSV gains a matched-hashtags column. Fixed: a login bug where the session cookie's Secure flag, combined with
+URLs. CSV gains a matched-hashtags column. Fixed two login bugs: (1) the session cookie's Secure flag, combined with
 how Render's reverse proxy reports HTTPS, silently prevented the browser
-from keeping the cookie — registering or logging in appeared to do nothing.
-Also fixed: Apify SDK 3.x Run-object
+from keeping the cookie; (2) the real culprit behind "login does
+nothing": the login overlay's CSS set display:flex, which outranks the
+hidden attribute the code uses to dismiss it — so logging in succeeded
+(backend confirmed, data loaded behind it) but the overlay stayed pinned
+over the screen. The same latent bug affected the hashtag union/intersect
+toggle. A global [hidden] rule now guards against it everywhere. Also fixed: Apify SDK 3.x Run-object
 compatibility, and pipeline diagnostics that name the exact filter that zeroed
 out a search.
 
@@ -32,9 +36,12 @@ out a search.
 旧数据、未加入小组的用户什么都看不到也改不了。搜索现在要求先加入小组。多标签
 搜索（最多5个）支持并集/交集两种模式，AI 自由文解析也会自动判断用哪种。搜索
 结果、数据库、详情面板均显示头像，图片链接失效时自动退化为首字母占位。CSV 新增
-"匹配标签"列。修复：登录 cookie 的 Secure 标记和 Render 反向代理上报 HTTPS 的方式
-对不上，导致浏览器悄悄丢弃登录 cookie——表现为点注册或登录后像是没反应。
-另外还修复了 Apify SDK 3.x 的 Run 对象兼容性、以及能精确指出是哪个筛选条件把结果清零的诊断日志。
+"匹配标签"列。修复了两个登录相关的 bug：其一是登录 cookie 的 Secure 标记和 Render 反向
+代理上报 HTTPS 的方式对不上，导致浏览器悄悄丢弃登录 cookie；其二才是"登录没反应"的真凶：登录遮罩层的 CSS 里
+写了 display:flex，优先级盖过了代码用来关闭它的 hidden 属性——所以登录其实
+成功了（后端已确认、主界面数据也在背后加载完了），但那层遮罩一直钉在屏幕上，
+看起来就像什么都没发生。多标签的并集/交集切换也有同样的隐患。现在加了全局
+[hidden] 规则彻底堵住这类问题。另外还修复了 Apify SDK 3.x 的 Run 对象兼容性、以及能精确指出是哪个筛选条件把结果清零的诊断日志。
 
 **日本語** — アカウントとワークグループ：ユーザー名／パスワードによるログイン
 （セッション30日保持）、ワンクリックでコピーできる招待コード、リスト／フォルダの
