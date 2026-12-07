@@ -170,6 +170,14 @@ textarea.mini{
 .auth-card h2{font-size:16px;margin:0 0 16px;font-weight:600}
 .auth-card .btn{width:100%;margin-top:8px}
 .auth-msg{font-size:11px;color:var(--accent);min-height:15px;margin:6px 0 0}
+.auth-demo{margin-top:22px;padding-top:16px;border-top:1px dashed var(--line, #ddd)}
+.auth-demo[hidden]{display:none}
+.auth-demo p{font-size:11px;color:#777;margin:6px 0 0;line-height:1.5}
+.demo-bar{display:flex;align-items:center;gap:10px;justify-content:center;padding:7px 14px;
+  background:#FBF3DC;color:#6B5413;font-size:12px;border-bottom:1px solid #EADBA8}
+.demo-bar[hidden]{display:none}
+.demo-bar button{font:inherit;font-size:11px;background:none;border:1px solid #C9B36B;color:#6B5413;
+  border-radius:4px;padding:2px 9px;cursor:pointer}
 .gsel{
   max-width:150px;padding:3px 6px;font-family:var(--sans);font-size:11px;
   background:var(--card);border:1px solid var(--rule);color:var(--ink);
@@ -403,6 +411,10 @@ dialog.drawer::backdrop{background:rgba(22,23,26,.22)}
 <body>
 <div class="app">
 
+<div class="demo-bar" id="demoBar" hidden>
+  <span id="demoBarText"></span>
+  <button id="demoExit"></button>
+</div>
 <div class="bar">
   <span class="brand">influencer<span class="dot">·</span>radar</span>
   <div class="navtabs" role="tablist">
@@ -661,6 +673,10 @@ dialog.drawer::backdrop{background:rgba(22,23,26,.22)}
     <p class="auth-msg" id="authMsg"></p>
     <button class="btn" id="authGo"></button>
     <button class="btn ghost" id="authSwap"></button>
+    <div class="auth-demo" id="authDemoBox" hidden>
+      <button class="btn ghost" id="authDemo"></button>
+      <p id="authDemoNote"></p>
+    </div>
   </div>
 </div>
 
@@ -907,6 +923,10 @@ ja:{ tabSearch:"検索", tabLists:"リスト",
   authRegBtn:"登録してはじめる",
   authToReg:"アカウントを作る",
   authToLogin:"ログインに戻る",
+  authDemo:"登録せずにデモを試す",
+  authDemoNote:"架空のサンプルデータで全機能を試せます。Apify トークンは不要です。",
+  demoBar:"デモモード：表示されているアカウントはすべて架空です。トークンなしで検索できます。",
+  demoExit:"デモを終了",
   authErr:{bad_credentials:"ユーザー名かパスワードが違います",username_taken:"そのユーザー名は使われています",password_too_short:"パスワードは8文字以上にしてください",bad_username:"ユーザー名は2〜40文字で",generic:"エラーが発生しました"},
   grpTitle:"ワークグループ",
   grpCreate:"新しいグループを作る",
@@ -1088,6 +1108,10 @@ en:{ tabSearch:"Search", tabLists:"Lists",
   authRegBtn:"Sign up",
   authToReg:"Create an account",
   authToLogin:"Back to login",
+  authDemo:"Try the demo — no sign-up",
+  authDemoNote:"Explore every feature with made-up sample data. No Apify token needed.",
+  demoBar:"Demo mode: every account shown here is made up. Searches work without a token.",
+  demoExit:"Exit demo",
   authErr:{bad_credentials:"Wrong username or password",username_taken:"That username is taken",password_too_short:"Password needs 8+ characters",bad_username:"Username must be 2-40 characters",generic:"Something went wrong"},
   grpTitle:"Workgroups",
   grpCreate:"Create a group",
@@ -1269,6 +1293,10 @@ zh:{ tabSearch:"搜索", tabLists:"名单",
   authRegBtn:"注册并开始",
   authToReg:"创建账号",
   authToLogin:"返回登录",
+  authDemo:"免注册试用 demo",
+  authDemoNote:"用虚构的示例数据体验全部功能，不需要 Apify token。",
+  demoBar:"演示模式：这里显示的账号都是虚构的，不需要 token 就能搜索。",
+  demoExit:"退出演示",
   authErr:{bad_credentials:"用户名或密码不对",username_taken:"这个用户名已被占用",password_too_short:"密码至少8位",bad_username:"用户名需要2-40个字符",generic:"出错了"},
   grpTitle:"工作小组",
   grpCreate:"创建新小组",
@@ -1331,6 +1359,8 @@ function showAuth(on){
 }
 function renderAuth(){
   const d = t();
+  $("authDemo").textContent = d.authDemo;
+  $("authDemoNote").textContent = d.authDemoNote;
   $("authTitle").textContent = AUTH_MODE === "login" ? d.authLoginTitle : d.authRegTitle;
   $("authGo").textContent   = AUTH_MODE === "login" ? d.authLoginBtn  : d.authRegBtn;
   $("authSwap").textContent = AUTH_MODE === "login" ? d.authToReg     : d.authToLogin;
@@ -1364,6 +1394,32 @@ $("authGo").onclick = async ()=>{
   }
 };
 $("authP").addEventListener("keydown", e=>{ if (e.key === "Enter") $("authGo").click(); });
+
+/* ---------- デモ（ポートフォリオ閲覧者向け） ---------- */
+async function startDemo(){
+  const d = t();
+  $("authDemo").disabled = true;
+  try{
+    await api("/api/auth/demo", {method:"POST"});
+    await new Promise(r=> setTimeout(r, 150));
+    let ok = await bootOnce();
+    if (!ok){ await new Promise(r=> setTimeout(r, 400)); ok = await bootOnce(); }
+    if (!ok) $("authMsg").textContent = d.authErr.generic;
+  }catch(e){
+    $("authMsg").textContent = d.authErr.generic;
+  }finally{
+    $("authDemo").disabled = false;
+  }
+}
+$("authDemo").onclick = startDemo;
+$("demoExit").onclick = ()=> $("logoutBtn").click();
+function renderDemoBar(){
+  const on = !!(ME && ME.demo);
+  $("demoBar").hidden = !on;
+  if (on && !$("hashtag").value.trim()) $("hashtag").value = "筋トレ";   // すぐ検索を試せるように
+  $("demoBarText").textContent = t().demoBar;
+  $("demoExit").textContent = t().demoExit;
+}
 
 $("logoutBtn").onclick = async ()=>{
   await api("/api/auth/logout", {method:"POST"});
@@ -1429,6 +1485,7 @@ async function bootOnce(){
   if (!ME) return false;
   showAuth(false);
   renderGroupBar();
+  renderDemoBar();
   loadLists();
   if (!ME.groups.length){ renderGroupDlg(); $("groupDlg").showModal(); }
   return true;
@@ -1467,6 +1524,7 @@ function applyLang(){
   $("parseHint").textContent = hasAI() ? d.parseHint : d.parseHintNoAI;
   $("parseBtn").disabled = !hasAI();
   if (!$("authWall").hidden) renderAuth();
+  renderDemoBar();
 
   $("chips").innerHTML = "";
   d.examples.forEach(ex=>{
@@ -1564,7 +1622,7 @@ $("runBtn").onclick = async ()=>{
   const hashtags = parseHashtags();
   const usernames = $("usernames").value.split(/[\n,]/).map(s=>s.trim().replace(/^@/,"")).filter(Boolean);
   $("runMsg").textContent = "";
-  if (!tokens.apify()){ $("runMsg").textContent = t().errNoToken; $("setupBtn").focus(); return; }
+  if (!tokens.apify() && !(ME && ME.demo)){ $("runMsg").textContent = t().errNoToken; $("setupBtn").focus(); return; }
   if (!ME || !ME.groups.length){ $("runMsg").textContent = t().grpErr.no_group; renderGroupDlg(); $("groupDlg").showModal(); return; }
   if (!hashtags.length && !usernames.length){ $("runMsg").textContent = t().errNoHashtag; return; }
   const p = {
@@ -1711,7 +1769,7 @@ function renderResults(){
     <tr data-u="${esc(r.username)}">
       <td><input type="checkbox" class="tick row"></td>
       <td class="fixed">${avatarHTML(r.username, r.avatar)}</td>
-      <td class="acct"><a href="${esc(r.url)}" target="_blank" rel="noopener">@${esc(r.username)}</a>${r.verified?'<span class="vf">✓</span>':""}</td>
+      <td class="acct">${r.url ? `<a href="${esc(r.url)}" target="_blank" rel="noopener">@${esc(r.username)}</a>` : `@${esc(r.username)}`}${r.verified?'<span class="vf">✓</span>':""}</td>
       <td class="num">${(+r.followers).toLocaleString()}</td>
       <td class="num ${r.growth > 0 ? "up" : r.growth < 0 ? "down" : ""}">${r.growth == null ? "—" : (r.growth > 0 ? "+" : "") + r.growth + "%"}</td>
       <td class="num">${esc(r.engagement)}</td>
@@ -1938,7 +1996,7 @@ function renderItems(){
   });
 
   const cell = (i,c)=>{
-    if (c === "username") return `<td class="acct"><a href="${esc(i.url)}" target="_blank" rel="noopener">@${esc(i.username)}</a></td>`;
+    if (c === "username") return `<td class="acct">${i.url ? `<a href="${esc(i.url)}" target="_blank" rel="noopener">@${esc(i.username)}</a>` : `@${esc(i.username)}`}</td>`;
     if (c === "followers") return `<td class="num">${(+i.followers).toLocaleString()}</td>`;
     if (c === "engagement") return `<td class="num">${esc(i.engagement)}</td>`;
     if (c === "last_post") return `<td>${esc(i.last_post)}</td>`;
@@ -2086,7 +2144,7 @@ async function openAccount(username){
   const d = t();
   $("aAvWrap").innerHTML = avatarHTML(a.username, a.avatar).replace('class="av"', 'class="av av-lg"').replace('class="av-fallback"', 'class="av-fallback av-lg"');
   $("aName").textContent = "@" + a.username;
-  $("aName").href = a.url;
+  if (a.url) $("aName").href = a.url; else $("aName").removeAttribute("href");
   $("aFull").textContent = a.full_name || "";
   $("aQual").className = "qbadge " + a.quality;
   $("aQual").textContent = d["q_"+a.quality] || a.quality;
@@ -2121,9 +2179,14 @@ $("aClose").onclick = ()=> $("acct").close();
 $("acct").onclick = e=>{ if (e.target === $("acct")) $("acct").close(); };
 
 applyLang();
-boot().then(()=>{
-  // ログイン済みでトークン未設定なら設定ダイアログを開く
-  if (ME && ME.groups.length && !tokens.apify()) setTimeout(()=> $("setup").showModal(), 400);
+fetch("/api/config").then(r=> r.ok ? r.json() : {}).catch(()=>({})).then(cfg=>{
+  $("authDemoBox").hidden = !cfg.demo_enabled;
+  return boot().then(()=>{
+    // ?demo 付きで開いたら、未ログインならそのままデモに入る（ポートフォリオのリンク用）
+    if (!ME && cfg.demo_enabled && new URLSearchParams(location.search).has("demo")) return startDemo();
+    // ログイン済みでトークン未設定なら設定ダイアログを開く（デモでは不要）
+    if (ME && !ME.demo && ME.groups.length && !tokens.apify()) setTimeout(()=> $("setup").showModal(), 400);
+  });
 });
 
 </script>

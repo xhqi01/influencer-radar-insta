@@ -9,6 +9,21 @@ database over time. Flask + SQLite, with an English / 中文 / 日本語 UI.
 
 [English](#english) · [中文](#中文) · [日本語](#日本語)
 
+**Live demo:** https://influencer-radar-insta.onrender.com/?demo — no sign-up, no Apify token.
+The free server sleeps when idle, so the first load can take up to a minute.
+
+> **Demo mode ｜ 演示模式 ｜ デモモード**
+> Press **Try the demo** on the login screen (or open the link with `?demo`). Each visitor gets a
+> throwaway account and team pre-filled with a sample search, a folder and a list. Searches run on
+> made-up accounts (all named `sample.*`) but go through the real pipeline: activity window, follower
+> range, engagement, narration / gender / age inference and quality scoring. Demo teams are fully
+> separated from real teams, never write to the shared account database, cannot join real teams,
+> and are deleted after 24 hours. Set `DEMO_ENABLED=0` to turn the demo off.
+>
+> 登录页点「免注册试用 demo」，用虚构数据体验全部功能；演示账号和真实团队完全隔离，24 小时后自动删除。
+>
+> ログイン画面の「登録せずにデモを試す」から、架空データで全機能を試せます。デモ用アカウントは実チームと完全に分離され、24時間後に自動削除されます。
+
 ---
 
 ## What's new in this version ｜ 本次更新 ｜ 今回の更新
@@ -98,6 +113,7 @@ someone shares an invite code with them (see Workgroups below).
 app.py            Flask routes, auth, search job handling, CSV export
 radar_core.py     Apify fetching, attribute inference, quality signals, filtering
 db.py             SQLite (users / groups / jobs / lists / folders / account index / follower history)
+demo_data.py      Made-up Instagram posts and profiles for demo mode (same shape as Apify's)
 templates/
   index.html      Full UI (three languages, i18n included)
 ```

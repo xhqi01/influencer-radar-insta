@@ -114,6 +114,13 @@ CREATE TABLE IF NOT EXISTS follower_history (
     PRIMARY KEY (username, seen_on)
 );
 
+-- デモ用の使い捨てアカウント（ポートフォリオ閲覧者向け）。一定時間で丸ごと消す
+CREATE TABLE IF NOT EXISTS demo_users (
+    user_id    INTEGER PRIMARY KEY,
+    group_id   INTEGER,
+    created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_items_list ON list_items(list_id);
 CREATE INDEX IF NOT EXISTS idx_items_user ON list_items(username);
 CREATE INDEX IF NOT EXISTS idx_results_job ON job_results(job_id);
@@ -174,6 +181,8 @@ def create_user(username, password):
     username = username.strip()
     if not (2 <= len(username) <= 40):
         raise ValueError("bad_username")
+    if username.lower().startswith(DEMO_USER_PREFIX):
+        raise ValueError("bad_username")     # デモ用の名前空間は予約
     if len(password) < 8:
         raise ValueError("password_too_short")
     with connect() as c:
@@ -416,7 +425,7 @@ def account_count():
         return c.execute("SELECT COUNT(*) AS n FROM accounts").fetchone()["n"]
 
 
-def get_account(username):
+def get_account(username, group_id=None):
     with connect() as c:
         r = c.execute("SELECT * FROM accounts WHERE username=?", (username,)).fetchone()
         if not r:
@@ -427,9 +436,11 @@ def get_account(username):
         hist = c.execute("SELECT seen_on, followers FROM follower_history "
                          "WHERE username=? ORDER BY seen_on", (username,)).fetchall()
         item["history"] = [{"date": h["seen_on"], "followers": h["followers"]} for h in hist]
+        # 他グループのリスト名が見えないよう、閲覧中のグループに限定する
         lists_in = c.execute(
-            "SELECT l.name FROM list_items i JOIN lists l ON l.id=i.list_id WHERE i.username=?",
-            (username,)).fetchall()
+            "SELECT l.name FROM list_items i JOIN lists l ON l.id=i.list_id "
+            "WHERE i.username=? AND l.group_id IS ?",
+            (username, group_id)).fetchall()
         item["in_lists"] = [x["name"] for x in lists_in]
         return item
 
@@ -718,3 +729,77 @@ def get_list(list_id):
     with connect() as c:
         row = c.execute("SELECT * FROM lists WHERE id=?", (list_id,)).fetchone()
     return dict(row) if row else None
+
+
+# ---------------------------------------------------------------------------
+# デモモード（ポートフォリオ閲覧者向けのサンドボックス）
+# ---------------------------------------------------------------------------
+# 閲覧者ごとに使い捨てのユーザー＋グループを作る。実チームのデータとは
+# グループで完全に分かれ、蓄積データベース（accounts）にも書き込まない。
+DEMO_USER_PREFIX = "demo-"
+DEMO_MAX_AGE_HOURS = 24
+DEMO_MAX_USERS = 300
+
+
+def create_demo_user():
+    purge_demo()
+    name = f"{DEMO_USER_PREFIX}{secrets.token_hex(3)}"
+    with connect() as c:
+        uid = c.execute(
+            "INSERT INTO users (username,password_hash,created_at) VALUES (?,?,?)",
+            (name, generate_password_hash(secrets.token_urlsafe(24)), now())).lastrowid
+        # create_group は使わない：最初のグループに既存リストを引き取らせる処理が走るため
+        gid = c.execute(
+            "INSERT INTO groups (name,invite_code,created_by,created_at) VALUES (?,?,?,?)",
+            ("Demo team", "demo-" + secrets.token_urlsafe(6), uid, now())).lastrowid
+        c.execute("INSERT INTO group_members (group_id,user_id,joined_at) VALUES (?,?,?)", (gid, uid, now()))
+        c.execute("INSERT INTO demo_users (user_id,group_id,created_at) VALUES (?,?,?)", (uid, gid, now()))
+    return {"id": uid, "username": name, "group_id": gid}
+
+
+def is_demo_user(user_id):
+    if not user_id:
+        return False
+    with connect() as c:
+        return c.execute("SELECT 1 FROM demo_users WHERE user_id=?", (user_id,)).fetchone() is not None
+
+
+def purge_demo():
+    """古いデモ（24時間超）と、上限を超えた分を古い順に削除する。"""
+    cutoff = (datetime.now(timezone.utc) - timedelta(hours=DEMO_MAX_AGE_HOURS)).isoformat()
+    with connect() as c:
+        rows = c.execute("SELECT user_id, group_id, created_at FROM demo_users ORDER BY created_at DESC").fetchall()
+        doomed = [r for i, r in enumerate(rows) if r["created_at"] < cutoff or i >= DEMO_MAX_USERS - 1]
+        for r in doomed:
+            gid, uid = r["group_id"], r["user_id"]
+            c.execute("DELETE FROM list_items WHERE list_id IN (SELECT id FROM lists WHERE group_id=?)", (gid,))
+            c.execute("DELETE FROM lists WHERE group_id=?", (gid,))
+            c.execute("DELETE FROM folders WHERE group_id=?", (gid,))
+            c.execute("DELETE FROM job_results WHERE job_id IN (SELECT id FROM jobs WHERE group_id=?)", (gid,))
+            c.execute("DELETE FROM jobs WHERE group_id=?", (gid,))
+            c.execute("DELETE FROM group_members WHERE group_id=? OR user_id=?", (gid, uid))
+            c.execute("DELETE FROM groups WHERE id=?", (gid,))
+            c.execute("DELETE FROM users WHERE id=?", (uid,))
+            c.execute("DELETE FROM demo_users WHERE user_id=?", (uid,))
+
+
+def demo_accounts(group_id):
+    """デモ用の『蓄積データベース』。そのデモグループの検索結果だけから作る
+    （実チームが蓄積した本物のアカウント情報をデモ閲覧者に見せないため）。"""
+    with connect() as c:
+        rows = c.execute(
+            "SELECT r.username, r.data, j.created_at FROM job_results r JOIN jobs j ON j.id=r.job_id "
+            "WHERE j.group_id=? ORDER BY j.created_at", (group_id,)).fetchall()
+    out = {}
+    for r in rows:
+        item = json.loads(r["data"])
+        prev = out.get(r["username"])
+        item.update({
+            "first_seen": (prev or {}).get("first_seen") or r["created_at"][:10],
+            "last_seen": r["created_at"][:10],
+            "times_seen": ((prev or {}).get("times_seen") or 0) + 1,
+            "index_hashtags": item.get("hashtag") or "",
+            "history": [],
+        })
+        out[r["username"]] = item
+    return list(out.values())

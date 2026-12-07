@@ -9,6 +9,7 @@ app.py — Instagram Radar Web アプリ
 環境変数（.env）:
     APIFY_API_TOKEN=...      必須
     ANTHROPIC_API_KEY=...    任意（AI 入力欄と推定精度の向上に使用）
+    DEMO_ENABLED=0           任意（ログイン画面の「デモを試す」を無効にする。既定は有効）
     RADAR_DB=/path/radar.db  任意（既定はアプリと同じフォルダ）
     FLASK_DEBUG=1            任意（開発時のみ）
 
@@ -19,6 +20,7 @@ app.py — Instagram Radar Web アプリ
 
 import csv
 import io
+import json
 import os
 import threading
 import traceback
@@ -74,7 +76,13 @@ def current_group_id():
     return None
 
 
-AUTH_FREE = {"/", "/api/auth/register", "/api/auth/login", "/api/auth/logout", "/api/me"}
+AUTH_FREE = {"/", "/api/auth/register", "/api/auth/login", "/api/auth/logout", "/api/auth/demo", "/api/me", "/api/config"}
+DEMO_ENABLED = os.getenv("DEMO_ENABLED", "1") != "0"
+
+
+def in_demo():
+    """デモ用の使い捨てアカウントでログインしているか。"""
+    return bool(session.get("demo")) and db.is_demo_user(session.get("uid"))
 
 
 @app.before_request
@@ -110,6 +118,50 @@ def api_login():
     return jsonify({"ok": True})
 
 
+@app.route("/api/config")
+def api_config():
+    return jsonify({"demo_enabled": DEMO_ENABLED})
+
+
+@app.route("/api/auth/demo", methods=["POST"])
+def api_demo():
+    """ポートフォリオ閲覧者向け：登録なしで、架空データ入りのサンドボックスに入る。"""
+    if not DEMO_ENABLED:
+        return jsonify({"error": "demo_disabled"}), 403
+    u = db.create_demo_user()
+    session.clear()
+    session.permanent = True
+    session.update(uid=u["id"], gid=u["group_id"], demo=True)
+    seed_demo(u)
+    return jsonify({"ok": True})
+
+
+def seed_demo(u):
+    """最初から画面が空っぽにならないよう、検索1回分・フォルダ・リストを用意する。"""
+    params = {"hashtags": ["筋トレ"], "hashtag_mode": "union",
+              "min_followers": 5000, "max_followers": 70000, "active_days": 90}
+    job_id = uuid.uuid4().hex[:12]
+    db.create_job(job_id, params, created_by=u["username"], group_id=u["group_id"])
+    out = radar_core.run_search(dict(params), use_llm=False, demo=True)
+    rows = out["results"]
+    for r in rows:
+        r["url"] = ""                       # 架空アカウントなので本物の Instagram には飛ばさない
+        r["growth"], r["growth_days"] = None, 0
+        r["quality"] = radar_core.quality_signals(r)["score"]
+    db.save_results(job_id, rows)
+    db.update_job(job_id, status="done", stage="done", stats=out["stats"])
+
+    fid = db.create_folder("Sample campaign", created_by=u["username"], group_id=u["group_id"])
+    lid = db.create_list("Fitness creators 5k–70k", "Sample list", created_by=u["username"],
+                         group_id=u["group_id"], folder_id=fid)
+    for r in rows[:6]:
+        db.add_item(lid, r, added_by=u["username"])
+    items = db.list_items(lid)
+    notes = ["Sample: DM sent, waiting for rates", "Sample: ¥30k per reel, can post next week", "Sample: confirmed for the campaign"]
+    for it, status, note in zip(items, ["contacted", "negotiating", "approved"], notes):
+        db.update_item(it["item_id"], status=status, note=note)
+
+
 @app.route("/api/auth/logout", methods=["POST"])
 def api_logout():
     session.clear()
@@ -126,7 +178,7 @@ def api_me():
     if gid is None and groups:            # 未選択なら最初のグループを自動選択
         gid = groups[0]["id"]
         session["gid"] = gid
-    return jsonify({"user": u, "groups": groups, "active_group": gid})
+    return jsonify({"user": u, "groups": groups, "active_group": gid, "demo": in_demo()})
 
 
 @app.route("/api/groups", methods=["POST"])
@@ -142,6 +194,8 @@ def api_group_create():
 
 @app.route("/api/groups/join", methods=["POST"])
 def api_group_join():
+    if in_demo():
+        return jsonify({"error": "demo_readonly"}), 403   # デモから実チームには入れない
     d = request.get_json(silent=True) or {}
     try:
         g = db.join_group(d.get("code") or "", current_user()["id"])
@@ -256,7 +310,10 @@ def api_search():
     # 利用者ごとの自己申告トークン。サーバーには保存せず、この検索の間だけ使う。
     apify_token = (request.headers.get("X-Apify-Token") or "").strip()
     anthropic_key = (request.headers.get("X-Anthropic-Key") or "").strip()
-    if not apify_token:
+    demo = in_demo()
+    if demo:
+        anthropic_key = ""          # デモは架空データなので LLM 補正もしない
+    elif not apify_token:
         return jsonify({"error": "no_apify_token"}), 400
     if current_group_id() is None:
         return jsonify({"error": "no_group"}), 400
@@ -279,12 +336,18 @@ def api_search():
                 anthropic_key=anthropic_key or None,
                 use_llm=use_llm and bool(anthropic_key),
                 progress=lambda stage: db.update_job(job_id, stage=stage),
+                demo=demo,
             )
 
             rows = out["results"]
-            db.record_followers(rows)
-            db.record_accounts(rows)
-            growth = db.growth_map([r["username"] for r in rows])
+            if demo:
+                growth = {}                 # 架空データは共有の蓄積 DB に入れない
+                for r in rows:
+                    r["url"] = ""           # 架空アカウントなので本物の Instagram には飛ばさない
+            else:
+                db.record_followers(rows)
+                db.record_accounts(rows)
+                growth = db.growth_map([r["username"] for r in rows])
             for r in rows:
                 g = growth.get(r["username"])
                 r["growth"] = g["pct"] if g else None
@@ -341,21 +404,48 @@ def api_accounts():
     min_f = int(request.args.get("min_f") or 0)
     max_f = int(request.args.get("max_f") or 10**9)
     sort = request.args.get("sort", "followers")
+    if in_demo():
+        rows = demo_browse(q, min_f, max_f, sort)
+        for r in rows:
+            r["quality"] = radar_core.quality_signals(r)["score"]
+        return jsonify({"accounts": rows, "total": len(db.demo_accounts(current_group_id()))})
     rows = db.browse_accounts(q, min_f, max_f, sort)
     for r in rows:
         r["quality"] = radar_core.quality_signals(r)["score"]
     return jsonify({"accounts": rows, "total": db.account_count()})
 
 
+def demo_browse(q, min_f, max_f, sort):
+    rows = [r for r in db.demo_accounts(current_group_id()) if min_f <= (r.get("followers") or 0) <= max_f]
+    if q:
+        ql = q.lower()
+        rows = [r for r in rows if ql in json.dumps(r, ensure_ascii=False).lower()]
+    key = {"engagement": "engagement", "last_seen": "last_seen", "times_seen": "times_seen"}.get(sort, "followers")
+    return sorted(rows, key=lambda r: r.get(key) or 0, reverse=True)[:200]
+
+
 @app.route("/api/accounts/<username>")
 def api_account_detail(username):
-    item = db.get_account(username)
-    if not item:
-        return jsonify({"error": "not_found"}), 404
+    if in_demo():
+        pool = {r["username"]: r for r in db.demo_accounts(current_group_id())}
+        item = pool.get(username)
+        if not item:
+            return jsonify({"error": "not_found"}), 404
+        item["in_lists"] = [i["list_name"] for i in db.find_saved(username, group_id=current_group_id())
+                            if i.get("username") == username and i.get("list_name")]
+        f = item.get("followers") or 1
+        item["similar"] = sorted(
+            [{**r, "similarity": 1} for u, r in pool.items()
+             if u != username and r.get("content") == item.get("content") and 0.5 <= (r.get("followers") or 0) / f <= 2],
+            key=lambda r: abs((r.get("followers") or 0) - f))[:8]
+    else:
+        item = db.get_account(username, group_id=current_group_id())
+        if not item:
+            return jsonify({"error": "not_found"}), 404
+        item["similar"] = db.similar_accounts(username)
     sig = radar_core.quality_signals(item, history=item.get("history"))
     item["quality"] = sig["score"]
     item["quality_flags"] = sig["flags"]
-    item["similar"] = db.similar_accounts(username)
     return jsonify({"account": item})
 
 

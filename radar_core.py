@@ -535,17 +535,22 @@ def fetch_profiles(client, usernames, progress=None):
 # ---------------------------------------------------------------------------
 # 検索パイプライン
 # ---------------------------------------------------------------------------
-def run_search(params, apify_token=None, anthropic_key=None, use_llm=True, progress=None):
+def run_search(params, apify_token=None, anthropic_key=None, use_llm=True, progress=None, demo=False):
     def report(stage):
         if progress:
             progress(stage)
 
-    # トークンは呼び出し元（＝各利用者のブラウザ）から渡される。
-    # サーバーの環境変数にはフォールバックしない：運営者のトークンを他人の検索に使わせない。
-    token = apify_token
-    if not token:
-        raise RuntimeError("APIFY_API_TOKEN missing")
-    client = ApifyClient(token)
+    # demo=True のときは Apify を呼ばず、demo_data の架空データを同じパイプラインに通す。
+    if demo:
+        import demo_data
+        client = None
+    else:
+        # トークンは呼び出し元（＝各利用者のブラウザ）から渡される。
+        # サーバーの環境変数にはフォールバックしない：運営者のトークンを他人の検索に使わせない。
+        token = apify_token
+        if not token:
+            raise RuntimeError("APIFY_API_TOKEN missing")
+        client = ApifyClient(token)
 
     key = anthropic_key if use_llm else None
 
@@ -571,7 +576,8 @@ def run_search(params, apify_token=None, anthropic_key=None, use_llm=True, progr
         if not hashtags:
             raise ValueError("hashtag missing")
         report("fetching_posts")
-        posts = fetch_hashtag_posts(client, hashtags, params.get("posts_limit", 200))
+        posts = (demo_data.hashtag_posts(hashtags, params.get("posts_limit", 200), delay=bool(progress)) if demo
+                 else fetch_hashtag_posts(client, hashtags, params.get("posts_limit", 200)))
         print(f"[diag] hashtags={hashtags} mode={hashtag_mode} raw posts fetched: {len(posts)}", file=sys.stderr)
         if posts:
             print(f"[diag] sample post keys: {sorted(posts[0].keys())}", file=sys.stderr)
@@ -602,7 +608,8 @@ def run_search(params, apify_token=None, anthropic_key=None, use_llm=True, progr
         print(f"[diag] unique usernames extracted from posts: {len(usernames)}", file=sys.stderr)
         report(f"accounts_found:{len(usernames)}")
 
-    profiles = fetch_profiles(client, usernames, progress=progress)
+    profiles = (demo_data.profiles(usernames, hashtags, progress=progress) if demo
+                else fetch_profiles(client, usernames, progress=progress))
     print(f"[diag] profiles fetched: {len(profiles)} / {len(usernames)} usernames requested", file=sys.stderr)
     if profiles:
         sample = next(iter(profiles.values()))
